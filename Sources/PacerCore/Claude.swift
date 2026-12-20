@@ -83,8 +83,12 @@ public actor ClaudeProvider: UsageProvider {
         let root = json(data) ?? [:]
         let limits = (root["limits"] as? [Any] ?? []).compactMap { $0 as? Object }
         var windows: [UsageWindow] = []
+        func percentage(_ value: Object) -> Double? {
+            number(value["utilization_precise"]) ?? number(value["utilization"])
+                ?? number(value["percent_precise"]) ?? number(value["percent"])
+        }
         func append(_ value: Object?, _ id: String, _ label: String, _ kind: WindowKind) {
-            guard let value, let percent = number(value["utilization"]) ?? number(value["percent"]) else { return }
+            guard let value, let percent = percentage(value) else { return }
             windows.append(UsageWindow(id: id, label: label, used: percent / 100, resetsAt: date(value["resets_at"]),
                                        duration: kind == .session ? 18000 : 604800, kind: kind))
         }
@@ -100,7 +104,7 @@ public actor ClaudeProvider: UsageProvider {
             }
         }
         if let extra = root["extra_usage"] as? Object, extra["is_enabled"] as? Bool == true {
-            var used = number(extra["utilization"]).map { $0 / 100 }
+            var used = percentage(extra).map { $0 / 100 }
             if used == nil, let units = number(extra["used_credits"]), let total = number(extra["monthly_limit"]), total > 0 {
                 used = units / total
             }

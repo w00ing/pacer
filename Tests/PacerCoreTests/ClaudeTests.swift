@@ -13,6 +13,23 @@ import Testing
     #expect(w[5].duration == nil)
 }
 
+@Test func preciseClaudeWeekly() throws {
+    let windows = try ClaudeProvider.parseUsage(fixture("claude-weekly"))
+    try #require(windows.map(\.id) == ["seven_day", "weekly-scoped-fable"])
+    #expect(abs(windows[0].used - 0.851) < 1e-12)
+    #expect(abs(windows[1].used - 0.576) < 1e-12)
+}
+
+@Test func preciseClaudeStrings() throws {
+    let data = Data("""
+    {"five_hour":{"utilization_precise":"12.5","utilization":13},
+     "limits":[{"kind":"weekly_all","percent_precise":"37.5","percent":38}],
+     "extra_usage":{"is_enabled":true,"utilization_precise":"invalid","utilization":50}}
+    """.utf8)
+    let windows = try ClaudeProvider.parseUsage(data)
+    #expect(windows.map(\.used) == [0.125, 0.375, 0.5])
+}
+
 @Test func claudeFallback() throws {
     let data = Data("""
     {"five_hour":null,"seven_day_opus":null,"extra_usage":{"is_enabled":false,"utilization":12},
