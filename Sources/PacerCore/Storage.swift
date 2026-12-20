@@ -48,6 +48,11 @@ public enum PacerDefaults {
     }
 }
 
+/// What the menu bar shows: every enabled provider, or only the one with the least remaining.
+public enum MenuBarMode: String, Codable, Sendable, CaseIterable {
+    case full, compact
+}
+
 public struct PacerSettings: Codable, Sendable, Equatable {
     public var providerOrder = ProviderID.allCases
     public var disabledProviders: Set<ProviderID> = []
@@ -57,6 +62,7 @@ public struct PacerSettings: Codable, Sendable, Equatable {
     public var notifyThresholds = true
     public var notifyPace = false
     public var notifyReset = false
+    public var menuBarMode = MenuBarMode.full
     public static let `default` = Self()
     public var enabledProviders: [ProviderID] { providerOrder.filter { !disabledProviders.contains($0) } }
 
@@ -75,6 +81,9 @@ public struct PacerSettings: Codable, Sendable, Equatable {
         notifyThresholds = try values.decodeIfPresent(Bool.self, forKey: .notifyThresholds) ?? notifyThresholds
         notifyPace = try values.decodeIfPresent(Bool.self, forKey: .notifyPace) ?? notifyPace
         notifyReset = try values.decodeIfPresent(Bool.self, forKey: .notifyReset) ?? notifyReset
+        // Unknown values (e.g. from a newer version) fall back to the default instead of failing the whole decode.
+        let mode = try values.decodeIfPresent(String.self, forKey: .menuBarMode)
+        menuBarMode = mode.flatMap(MenuBarMode.init(rawValue:)) ?? menuBarMode
     }
 
     public static func load(from defaults: UserDefaults) -> Self {

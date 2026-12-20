@@ -15,12 +15,17 @@ struct StatusEntry: Equatable, Sendable {
     var tone: Tone
 }
 
-/// Builds the menu bar title: `[logo] 62%  [logo] 88% …` for the enabled providers, in settings order.
+/// Builds the menu bar title: `[logo]62% [logo]88% …` for the enabled providers in settings order (full mode), or
+/// only the provider with the least remaining (compact mode).
+///
+/// The title is one image sized exactly to its content. As an image-only button the status item adds just the
+/// system's item spacing; an attributed title would add about 5 pt of cell padding on top.
 enum StatusTitle {
     static let logoHeight: CGFloat = 13
-    /// Gap between a logo and its percent, and between two providers.
-    static let logoGap: CGFloat = 4
-    static let itemGap: CGFloat = 8
+    /// Gap between a logo and its percent.
+    static let logoGap: CGFloat = 2.5
+    /// Gap between one provider's percent and the next provider's logo.
+    static let itemGap: CGFloat = 6
 
     // MARK: Model → entries
 
@@ -59,57 +64,138 @@ enum StatusTitle {
         return min(100, max(0, 100 - usedWhole))
     }
 
-    // MARK: Entries → attributed title
+    // MARK: Entries → what to show
 
-    /// True when there is nothing meaningful to show (no enabled provider, or none is set up).
-    static func isEmpty(_ entries: [StatusEntry], snapshots: [ProviderID: ProviderSnapshot]) -> Bool {
-        entries.allSatisfy { snapshots[$0.provider]?.status.state == .notConfigured }
+    /// What the title shows.
+    enum Content: Equatable, Sendable {
+        /// Logo + percent (or en dash) per entry.
+        case entries([StatusEntry])
+        /// Nothing to show: the app glyph and an en dash.
+        case unavailable
+    }
+
+    static func content(_ entries: [StatusEntry], mode: MenuBarMode) -> Content {
+        switch mode {
+        case .full:
+            // Providers that are not set up still show their logo with an en dash; only "no provider enabled" falls
+            // back to the app glyph.
+            return entries.isEmpty ? .unavailable : .entries(entries)
+        case .compact:
+            // The provider with the least remaining; providers without a number are ignored. `min(by:)` keeps the
+            // first of equal elements, so ties go to the first in settings order.
+            let numbered = entries.compactMap { entry in entry.remaining.map { (entry, $0) } }
+            guard let lowest = numbered.min(by: { $0.1 < $1.1 }) else { return .unavailable }
+            return .entries([lowest.0])
+        }
+    }
+
+    // MARK: Content → image
+
+    private enum Element {
+        /// A template image, filled with the label colour.
+        case symbol(NSImage)
+        case text(String, StatusEntry.Tone)
+        case space(CGFloat)
+    }
+
+    /// The title as one image. It draws at display time, so `labelColor` resolves in the appearance of whichever
+    /// menu bar copy (one per display) is being drawn. Template images inside a status button's attributed title are
+    /// not tinted, and a template button image could not carry the orange and red percent text.
+    @MainActor
+    static func image(_ content: Content) -> NSImage {
+        let font = titleFont
+        let elements = elements(for: content, font: font)
+        let width = elements.reduce(0) { $0 + elementWidth($1, font: font) }
+        let height = (font.ascender - font.descender).rounded(.up)
+        // Baseline on a whole point so the digits stay crisp.
+        let baseline = (-font.descender).rounded()
+        let size = NSSize(width: (width * 2).rounded(.up) / 2, height: height)
+
+        let image = NSImage(size: size, flipped: false) { _ in
+            var x: CGFloat = 0
+            for element in elements {
+                switch element {
+                case .symbol(let symbol):
+                    // Centre the logo on the digits' cap height, on the pixel grid.
+                    let y = ((baseline + (font.capHeight - symbol.size.height) / 2) * 2).rounded() / 2
+                    drawTinted(symbol, in: NSRect(x: x, y: y, width: symbol.size.width, height: symbol.size.height))
+                case .text(let string, let tone):
+                    let text = attributed(string, tone: tone, font: font)
+                    // Without .usesLineFragmentOrigin the rect's origin is the baseline origin.
+                    text.draw(with: NSRect(x: x, y: baseline, width: text.size().width, height: 0), options: [])
+                case .space:
+                    break
+                }
+                x += elementWidth(element, font: font)
+            }
+            return true
+        }
+        image.cacheMode = .never
+        return image
     }
 
     @MainActor
-    static func attributedTitle(_ entries: [StatusEntry], snapshots: [ProviderID: ProviderSnapshot]) -> NSAttributedString {
-        let font = titleFont
-        if isEmpty(entries, snapshots: snapshots) {
-            return NSAttributedString(string: "Pacer", attributes: [.font: font])
+    private static func elements(for content: Content, font: NSFont) -> [Element] {
+        switch content {
+        case .unavailable:
+            if let glyph = ProviderLogo.appGlyph(height: logoHeight) {
+                return [.symbol(glyph), .space(logoGap), .text("\u{2013}", .normal)]
+            }
+            return [.text("Pacer \u{2013}", .normal)]
+        case .entries(let entries):
+            var elements: [Element] = []
+            for (index, entry) in entries.enumerated() {
+                if index > 0 {
+                    elements.append(.space(itemGap))
+                }
+                if let logo = ProviderLogo.image(for: entry.provider, height: logoHeight) {
+                    elements.append(.symbol(logo))
+                } else {
+                    // Fallback if the bundle lacks the logo resources.
+                    elements.append(.text(String(entry.provider.displayName.prefix(1)), .normal))
+                }
+                elements.append(.space(logoGap))
+                elements.append(.text(entry.remaining.map { "\($0)%" } ?? "\u{2013}", entry.tone))
+            }
+            return elements
         }
-        let result = NSMutableAttributedString()
-        for (index, entry) in entries.enumerated() {
-            if let logo = ProviderLogo.menuBarImage(for: entry.provider, height: logoHeight) {
-                let attachment = NSTextAttachment()
-                attachment.image = logo
-                // Centre the logo on the digits' cap height.
-                let y = ((font.capHeight - logoHeight) / 2).rounded()
-                attachment.bounds = CGRect(x: 0, y: y, width: logo.size.width, height: logoHeight)
-                let logoString = NSMutableAttributedString(attachment: attachment)
-                logoString.addAttribute(.font, value: font, range: NSRange(location: 0, length: logoString.length))
-                result.append(logoString)
-                // Kerning on the attachment character itself is ignored; space the digits with a kerned hair space.
-                result.append(NSAttributedString(string: "\u{200A}", attributes: [.font: font, .kern: logoGap - 1]))
-            } else {
-                // Fallback if the bundle lacks the logo resources.
-                result.append(NSAttributedString(
-                    string: String(entry.provider.displayName.prefix(1)) + "\u{2009}",
-                    attributes: [.font: font]
-                ))
-            }
-
-            // No foreground colour unless low, so the text follows the menu bar appearance.
-            var attributes: [NSAttributedString.Key: Any] = [.font: font]
-            switch entry.tone {
-            case .normal: break
-            case .warning: attributes[.foregroundColor] = NSColor.systemOrange
-            case .critical: attributes[.foregroundColor] = NSColor.systemRed
-            }
-            let text = NSMutableAttributedString(string: entry.remaining.map { "\($0)%" } ?? "\u{2013}", attributes: attributes)
-            if index < entries.count - 1 {
-                text.addAttribute(.kern, value: itemGap, range: NSRange(location: text.length - 1, length: 1))
-            }
-            result.append(text)
-        }
-        return result
     }
 
-    /// One line per enabled provider, for the tooltip and VoiceOver.
+    @MainActor
+    private static func elementWidth(_ element: Element, font: NSFont) -> CGFloat {
+        switch element {
+        case .symbol(let image): image.size.width
+        case .text(let string, let tone): attributed(string, tone: tone, font: font).size().width
+        case .space(let width): width
+        }
+    }
+
+    @MainActor
+    private static func attributed(_ string: String, tone: StatusEntry.Tone, font: NSFont) -> NSAttributedString {
+        let color: NSColor = switch tone {
+        case .normal: .labelColor
+        case .warning: .systemOrange
+        case .critical: .systemRed
+        }
+        return NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color])
+    }
+
+    /// Draws a template image filled with `labelColor` (resolved in the current drawing appearance).
+    @MainActor
+    private static func drawTinted(_ image: NSImage, in rect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        // A transparency layer keeps the fill from touching anything already drawn under the image.
+        context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+        image.draw(in: rect)
+        context.setBlendMode(.sourceAtop)
+        context.setFillColor(NSColor.labelColor.cgColor)
+        context.fill(rect)
+        context.endTransparencyLayer()
+        context.restoreGState()
+    }
+
+    /// One line per enabled provider, for the tooltip and VoiceOver (in both modes).
     static func summary(_ entries: [StatusEntry], snapshots: [ProviderID: ProviderSnapshot]) -> String {
         guard !entries.isEmpty else { return "Pacer: no providers enabled" }
         return entries.map { entry in

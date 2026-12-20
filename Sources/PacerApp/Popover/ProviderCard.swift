@@ -52,7 +52,7 @@ struct ProviderCard: View {
                 Text(provider.displayName)
                     .font(.system(.body, weight: .semibold))
             }
-            if let plan = snapshot?.plan, !plan.isEmpty {
+            if let plan = visiblePlan {
                 Text(plan)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -67,6 +67,14 @@ struct ProviderCard: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
+    }
+
+    /// The plan name, unless the provider's name already says it ("OpenCode Go" on the Go plan).
+    private var visiblePlan: String? {
+        guard let plan = snapshot?.plan?.trimmingCharacters(in: .whitespaces), !plan.isEmpty else { return nil }
+        let nameWords = provider.displayName.lowercased().split(separator: " ")
+        let planWords = plan.lowercased().split(separator: " ")
+        return nameWords.suffix(planWords.count).elementsEqual(planWords) ? nil : plan
     }
 
     private var updatedText: String {

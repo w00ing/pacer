@@ -1,7 +1,8 @@
 import AppKit
 import PacerCore
 
-/// Monochrome provider logos: vector PDFs in Contents/Resources/ProviderLogos, used as template images.
+/// Monochrome provider logos: vector PDFs in Contents/Resources/ProviderLogos, used as template images. The menu bar
+/// title fills them with the label colour itself (see StatusTitle).
 @MainActor
 enum ProviderLogo {
     private static var originals: [ProviderID: NSImage] = [:]
@@ -26,24 +27,18 @@ enum ProviderLogo {
         return copy
     }
 
-    /// Logo for the menu bar title. Template images inside a status button's attributed title are drawn untinted
-    /// (black even on a dark menu bar), so this image fills the logo shape with `labelColor` resolved at draw time:
-    /// each display's menu bar copy is drawn in that display's appearance.
-    static func menuBarImage(for provider: ProviderID, height: CGFloat) -> NSImage? {
-        guard let template = image(for: provider, height: height) else { return nil }
-        let image = NSImage(size: template.size, flipped: false) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            // A transparency layer keeps the tint from touching anything already drawn under the logo.
-            context.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
-            template.draw(in: rect)
-            context.setBlendMode(.sourceAtop)
-            context.setFillColor(NSColor.labelColor.cgColor)
-            context.fill(rect)
-            context.endTransparencyLayer()
-            return true
-        }
-        image.cacheMode = .never
-        return image
+    /// Pacer's own glyph for the menu bar when no provider has a number: an SF Symbol gauge as a template image,
+    /// scaled to `height` points.
+    static func appGlyph(height: CGFloat) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: height, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: "Pacer")?
+            .withSymbolConfiguration(configuration),
+            symbol.size.height > 0
+        else { return nil }
+        let aspect = symbol.size.width / symbol.size.height
+        symbol.size = NSSize(width: (height * aspect * 2).rounded() / 2, height: height)
+        symbol.isTemplate = true
+        return symbol
     }
 
     private static func original(for provider: ProviderID) -> NSImage? {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import PacerCore
 import SwiftUI
 import UserNotifications
@@ -6,6 +7,7 @@ import UserNotifications
 /// Actions the Settings window needs from the app.
 struct SettingsActions {
     var checkForUpdates: @MainActor () -> Void
+    /// Reads an observable property, so the view updates when it changes.
     var canCheckForUpdates: @MainActor () -> Bool
     /// The OpenCode Go key was saved or removed.
     var openCodeGoKeyChanged: @MainActor () -> Void
@@ -22,12 +24,16 @@ struct SettingsView: View {
     @State private var launchMessage: String?
     @State private var cliState: CLIInstaller.State = .notInstalled
     @State private var cliMessage: String?
+    /// Destination of an existing `pacer` link the user is asked to replace.
+    @State private var linkToReplace: String?
     @State private var notificationsDenied = false
 
     private static let intervals: [TimeInterval] = [60, 120, 300, 600, 900]
+    private static let approvalMessage = "Approve Pacer in System Settings › General › Login Items."
 
     var body: some View {
         Form {
+            menuBarSection
             providersSection
             refreshSection
             alertsSection
@@ -37,8 +43,38 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460, height: 640)
         .onAppear(perform: reloadState)
-        .task {
-            notificationsDenied = await Self.notificationsDenied()
+        // Login items and notification permission change in System Settings; pick that up on return.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            reloadState()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            reloadState()
+        }
+    }
+
+    // MARK: Menu bar
+
+    private var menuBarSection: some View {
+        Section {
+            Picker("Menu bar", selection: menuBarModeBinding) {
+                Text("Full").tag(MenuBarMode.full)
+                Text("Compact").tag(MenuBarMode.compact)
+            }
+            .pickerStyle(.segmented)
+        } footer: {
+            Text(model.settings.menuBarMode == .full
+                ? "Shows every enabled provider."
+                : "Shows only the provider with the least left. The tooltip lists all.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var menuBarModeBinding: Binding<MenuBarMode> {
+        Binding {
+            model.settings.menuBarMode
+        } set: { mode in
+            model.updateSettings { $0.menuBarMode = mode }
         }
     }
 
@@ -82,7 +118,7 @@ struct SettingsView: View {
         } header: {
             Text("Providers")
         } footer: {
-            Text("Order applies to the menu bar and the popover. Turn a provider off to remove it from both.")
+            Text("Order applies to the menu bar and popover. Unchecked providers are hidden.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -326,10 +362,22 @@ struct SettingsView: View {
             }
 
             LabeledContent {
-                Button(cliState == .installed ? "Reinstall" : "Install") {
+                Button(cliButtonTitle) {
                     installCLI()
                 }
                 .disabled(cliState == .blockedByFile)
+                .confirmationDialog(
+                    "Replace the existing link?",
+                    isPresented: Binding { linkToReplace != nil } set: { if !$0 { linkToReplace = nil } },
+                    presenting: linkToReplace
+                ) { destination in
+                    Button("Replace") {
+                        installCLI(replacing: destination)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { destination in
+                    Text("\(CLIInstaller.displayPath) points to \(destination). Point it to this copy of Pacer instead?")
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Command line tool")
@@ -367,8 +415,16 @@ struct SettingsView: View {
             }
             launchAtLogin = LaunchAtLogin.isEnabled
             if LaunchAtLogin.requiresApproval {
-                launchMessage = "Approve Pacer in System Settings › General › Login Items."
+                launchMessage = Self.approvalMessage
             }
+        }
+    }
+
+    private var cliButtonTitle: String {
+        switch cliState {
+        case .installed: "Reinstall"
+        case .linkedElsewhere: "Replace…"
+        case .notInstalled, .blockedByFile: "Install"
         }
     }
 
@@ -385,9 +441,17 @@ struct SettingsView: View {
         }
     }
 
-    private func installCLI() {
+    /// Installs the CLI link. A link to somewhere else is replaced only after the user confirmed that destination;
+    /// CLIInstaller checks again right before removing it.
+    private func installCLI(replacing confirmed: String? = nil) {
+        let current = CLIInstaller.state()
+        if confirmed == nil, case .linkedElsewhere(let destination) = current {
+            cliState = current
+            linkToReplace = destination
+            return
+        }
         do {
-            try CLIInstaller.install()
+            try CLIInstaller.install(replacing: confirmed)
             cliState = CLIInstaller.state()
             cliMessage = "Installed at \(CLIInstaller.displayPath). Make sure ~/.local/bin is on your PATH."
         } catch {
@@ -405,13 +469,22 @@ struct SettingsView: View {
 
     // MARK: State
 
+    /// Re-reads state that can change outside Pacer and drops messages that no longer describe it.
     private func reloadState() {
         // Attributes-only check: never reads the secret.
-        hasSavedKey = PacerKeychain.hasOpenCodeGoKey()
+        let savedKey = PacerKeychain.hasOpenCodeGoKey()
+        if savedKey != hasSavedKey { keyMessage = nil }
+        hasSavedKey = savedKey
+
         launchAtLogin = LaunchAtLogin.isEnabled
-        if LaunchAtLogin.requiresApproval {
-            launchMessage = "Approve Pacer in System Settings › General › Login Items."
+        launchMessage = LaunchAtLogin.requiresApproval ? Self.approvalMessage : nil
+
+        let cli = CLIInstaller.state()
+        if cli != cliState { cliMessage = nil }
+        cliState = cli
+
+        Task {
+            notificationsDenied = await Self.notificationsDenied()
         }
-        cliState = CLIInstaller.state()
     }
 }

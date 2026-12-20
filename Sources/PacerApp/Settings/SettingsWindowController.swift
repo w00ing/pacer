@@ -21,8 +21,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    #if DEBUG
     /// The window's content view while open, for debug snapshots.
     var contentView: NSView? { window?.contentView }
+    #endif
 
     func close() {
         window?.performClose(nil)

@@ -21,8 +21,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let clock = PopoverClock()
     private let statusItem: NSStatusItem
     private var popover: NSPopover?
-    private var lastEntries: [StatusEntry]?
-    private var lastEmpty: Bool?
+    private var lastContent: StatusTitle.Content?
     private var lastSummary: String?
 
     init(model: AppModel, actions: AppActions) {
@@ -36,18 +35,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.image = nil
-            button.imagePosition = .noImage
+            // The whole title is one image sized to its content (see StatusTitle), so the variable-length item is
+            // exactly as wide as the content plus the system's item spacing.
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
             button.setAccessibilityLabel("Pacer")
-            // No appearance observation: the title has no colour except for low providers, and logos are
-            // template images, so the button follows the menu bar appearance on its own.
+            // No appearance observation: the image resolves its colours whenever the menu bar draws it.
         }
         observeModel()
         render()
     }
-
-    /// The status bar button, for debug snapshots.
-    var button: NSStatusBarButton? { statusItem.button }
 
     // MARK: Title
 
@@ -67,13 +65,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         let snapshots = model.snapshots
         let entries = StatusTitle.entries(providers: model.enabledProviders, snapshots: snapshots, settings: model.settings)
-        let empty = StatusTitle.isEmpty(entries, snapshots: snapshots)
+        let content = StatusTitle.content(entries, mode: model.settings.menuBarMode)
         // Touch the button only when something changed; every change redraws the menu bar copies.
-        if entries != lastEntries || empty != lastEmpty {
-            button.attributedTitle = StatusTitle.attributedTitle(entries, snapshots: snapshots)
-            lastEntries = entries
-            lastEmpty = empty
+        if content != lastContent {
+            button.image = StatusTitle.image(content)
+            lastContent = content
         }
+        // The tooltip lists every enabled provider, in compact mode too.
         let summary = StatusTitle.summary(entries, snapshots: snapshots)
         if summary != lastSummary {
             button.toolTip = summary
@@ -119,7 +117,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         if popover?.isShown == true { return }
         let popover = self.popover ?? makePopover()
         self.popover = popover
-        clock.start()
+        // Fresh relative times for the first frame; the ticking timer starts once the popover is on screen.
+        clock.tick()
         onPopoverWillShow?()
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -128,11 +127,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     func closePopover() {
         popover?.performClose(nil)
-    }
-
-    /// The popover's content view while it is shown, for debug snapshots.
-    var popoverContentView: NSView? {
-        popover?.isShown == true ? popover?.contentViewController?.view : nil
     }
 
     private func makePopover() -> NSPopover {
@@ -147,12 +141,33 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         return popover
     }
 
+    /// The countdown ticks only while the popover is actually shown: if showing fails, no timer is left running.
+    func popoverDidShow(_ notification: Notification) {
+        clock.start()
+    }
+
     func popoverDidClose(_ notification: Notification) {
         clock.stop()
         // Release the SwiftUI hierarchy while closed to keep idle memory low.
         popover?.contentViewController = nil
         popover = nil
     }
+
+    #if DEBUG
+    // MARK: Debug snapshots
+
+    /// The status bar button, for debug snapshots.
+    var button: NSStatusBarButton? { statusItem.button }
+
+    /// Width of the status item's window (button plus the system's item spacing), in points.
+    var occupiedWidth: CGFloat? { statusItem.button?.window?.frame.width }
+
+    /// Shows arbitrary content (synthetic data for width measurements); `render()` restores the real title.
+    func debugShow(_ content: StatusTitle.Content) {
+        statusItem.button?.image = StatusTitle.image(content)
+        lastContent = content
+    }
+    #endif
 }
 
 /// Drives relative time text in the popover. Ticks only while the popover is visible.
@@ -161,6 +176,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 final class PopoverClock {
     private(set) var now = Date()
     @ObservationIgnored private var timer: Timer?
+
+    /// Updates `now` without starting the timer.
+    func tick() {
+        now = Date()
+    }
 
     func start() {
         now = Date()

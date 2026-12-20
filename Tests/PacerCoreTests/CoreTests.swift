@@ -138,6 +138,28 @@ private final class MemoryDefaults: UserDefaults {
     #expect(settings.notifyThresholds)
 }
 
+@Test func menuBarModeSetting() throws {
+    // Default, and a missing key (settings saved by an older version) decode to .full.
+    #expect(PacerSettings.default.menuBarMode == .full)
+    let old = try JSONDecoder().decode(PacerSettings.self, from: Data(#"{"notifyPace":true}"#.utf8))
+    #expect(old.menuBarMode == .full)
+    #expect(old.notifyPace)
+
+    // Round trip through UserDefaults storage.
+    let defaults = MemoryDefaults()
+    var s = PacerSettings.default
+    s.menuBarMode = .compact
+    s.save(to: defaults)
+    #expect(PacerSettings.load(from: defaults).menuBarMode == .compact)
+    #expect(PacerSettings.load(from: defaults) == s)
+
+    // An unknown value falls back to .full without discarding the other fields.
+    let future = try JSONDecoder().decode(PacerSettings.self, from: Data(#"{"menuBarMode":"tiny","refreshInterval":300}"#.utf8))
+    #expect(future.menuBarMode == .full)
+    #expect(future.refreshInterval == 300)
+    #expect(MenuBarMode.allCases == [.full, .compact])
+}
+
 @Test func formatting() throws {
     #expect(Format.reset(now, now: now) == "reset")
     #expect(Format.reset(now.addingTimeInterval(-1), now: now) == "reset")

@@ -52,8 +52,9 @@ swift build "${SWIFT_FLAGS[@]}" --product pacer
 BIN_DIR="$(swift build "${SWIFT_FLAGS[@]}" --show-bin-path)"
 [[ -x "$BIN_DIR/PacerApp" && -x "$BIN_DIR/pacer" ]] || die "build products not found in $BIN_DIR"
 
-# The CLI must stay dependency-free.
-if otool -L "$BIN_DIR/pacer" | grep -q Sparkle; then
+# The CLI must stay dependency-free. (Capture first: `cmd | grep -q` races with pipefail, SC2337.)
+CLI_LIBS="$(otool -L "$BIN_DIR/pacer")"
+if grep -q Sparkle <<<"$CLI_LIBS"; then
   die "the pacer CLI links Sparkle"
 fi
 
@@ -83,6 +84,27 @@ for logo in claude codex gemini opencode-go; do
   cp "Resources/ProviderLogos/$logo.pdf" "$CONTENTS/Resources/ProviderLogos/"
 done
 
+# Prints each LC_RPATH of a binary, one per line, keeping spaces in paths. otool -l shows them as
+#           cmd LC_RPATH
+#       cmdsize 32
+#          path /some path/with spaces (offset 12)
+rpaths() {
+  local binary="$1"
+  local load_commands line in_rpath=0
+  load_commands="$(otool -l "$binary")"
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*cmd[[:space:]]+(.*)$ ]]; then
+      in_rpath=0
+      if [[ "${BASH_REMATCH[1]}" == LC_RPATH ]]; then
+        in_rpath=1
+      fi
+    elif ((in_rpath)) && [[ "$line" =~ ^[[:space:]]*path[[:space:]](.*)[[:space:]]\(offset[[:space:]][0-9]+\)$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      in_rpath=0
+    fi
+  done <<<"$load_commands"
+}
+
 # Keep only /usr/lib/swift (and the Frameworks rpath for the app); drop SwiftPM's @loader_path and toolchain paths.
 prune_rpaths() {
   local binary="$1"
@@ -90,19 +112,23 @@ prune_rpaths() {
   while IFS= read -r rpath; do
     case "$rpath" in
       /usr/lib/swift | @executable_path/../Frameworks) ;;
-      *) install_name_tool -delete_rpath "$rpath" "$binary" 2>/dev/null ;;
+      *) install_name_tool -delete_rpath "$rpath" "$binary" ;;
     esac
-  done < <(otool -l "$binary" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }')
+  done < <(rpaths "$binary")
 }
 
 echo "==> rpaths, strip"
+# The linker's ad-hoc signatures would be invalidated by the edits below (and install_name_tool warns about it);
+# everything is signed properly at the end.
+codesign --remove-signature "$CONTENTS/MacOS/PacerApp" "$CONTENTS/MacOS/pacer"
 prune_rpaths "$CONTENTS/MacOS/PacerApp"
 prune_rpaths "$CONTENTS/MacOS/pacer"
-if ! otool -l "$CONTENTS/MacOS/PacerApp" | grep -q "path @executable_path/../Frameworks "; then
-  install_name_tool -add_rpath @executable_path/../Frameworks "$CONTENTS/MacOS/PacerApp" 2>/dev/null
+APP_RPATHS="$(rpaths "$CONTENTS/MacOS/PacerApp")"
+if ! grep -qxF "@executable_path/../Frameworks" <<<"$APP_RPATHS"; then
+  install_name_tool -add_rpath @executable_path/../Frameworks "$CONTENTS/MacOS/PacerApp"
 fi
 if [[ "$CONFIG" == release ]]; then
-  strip -x "$CONTENTS/MacOS/PacerApp" "$CONTENTS/MacOS/pacer" 2>/dev/null
+  strip -x "$CONTENTS/MacOS/PacerApp" "$CONTENTS/MacOS/pacer"
 fi
 
 echo "==> thin universal binaries to arm64"

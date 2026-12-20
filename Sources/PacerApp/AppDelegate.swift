@@ -3,9 +3,9 @@ import PacerCore
 
 /// Wires the model, scheduler, notifier, updater, status item and Settings window together.
 ///
-/// Hidden launch arguments for testing: `--open-popover` and `--open-settings` open the popover or the Settings
-/// window shortly after launch; `--snapshot-dir <dir>` renders PNGs of the menu bar title, popover and Settings,
-/// then quits (see DebugSnapshots).
+/// Debug builds only (`scripts/build.sh --debug`): `--open-popover` and `--open-settings` open the popover or the
+/// Settings window shortly after launch; `--snapshot-dir <dir>` renders PNGs of the menu bar title, popover and
+/// Settings, then quits (see DebugSnapshots). Release builds contain none of this.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel?
@@ -43,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settingsActions = SettingsActions(
             checkForUpdates: { [weak updater] in updater?.checkForUpdates() },
             canCheckForUpdates: { [weak updater] in updater?.canCheckForUpdates ?? false },
-            openCodeGoKeyChanged: { [weak scheduler] in scheduler?.refresh(.opencodeGo) }
+            openCodeGoKeyChanged: { [weak scheduler] in scheduler?.configurationChanged(.opencodeGo) }
         )
         let settingsController = SettingsWindowController(model: model, actions: settingsActions)
 
@@ -55,8 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.settingsController = settingsController
 
         scheduler.start()
+        // Shows the permission prompt early; each alert still waits for authorisation before it is marked fired.
         notifier.requestAuthorization()
-        handleLaunchArguments()
+        #if DEBUG
+        handleDebugLaunchArguments()
+        #endif
     }
 
     /// Opening Pacer again (Finder, Spotlight) while it runs shows the popover.
@@ -74,7 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsController?.show()
     }
 
-    private func handleLaunchArguments() {
+    #if DEBUG
+    private func handleDebugLaunchArguments() {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--open-popover") {
             Task { [weak self] in
@@ -95,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+    #endif
 }
 
 /// A main menu is never visible for an accessory app, but its key equivalents still work while Pacer is active.

@@ -1,9 +1,11 @@
+#if DEBUG
 import AppKit
+import PacerCore
 import SwiftUI
 
-/// Hidden test mode: `--snapshot-dir <dir>` renders the status button (light and dark menu bar), the popover and the
-/// Settings window to PNG files in-process, then quits. It uses `cacheDisplay`, the same path AppKit uses to draw the
-/// menu bar copies of a status item, so it needs no Screen Recording permission.
+/// Debug-build test mode: `--snapshot-dir <dir>` renders the status button (light and dark menu bar) for live and
+/// synthetic data, the popover and the Settings window to PNG files in-process, measures the status item width for
+/// each title, then quits. It draws through the views' own drawing code, so it needs no Screen Recording permission.
 @MainActor
 enum DebugSnapshots {
     static func directory(from arguments: [String]) -> URL? {
@@ -29,12 +31,66 @@ enum DebugSnapshots {
             try? "menu bar appearance: \(current)\n".write(
                 to: directory.appending(path: "appearance.txt"), atomically: true, encoding: .utf8
             )
-            for (name, appearance, background, _) in variants {
-                button.appearance = NSAppearance(named: appearance)
-                writeDirect(button, to: directory.appending(path: "menubar-\(name).png"), scale: 2, background: background, padding: 10)
-                writeDirect(button, to: directory.appending(path: "menubar-icon-\(name).png"), scale: 6, background: background, padding: 3)
+
+            // Synthetic titles (fixed numbers, so widths compare across builds) and the live ones.
+            let live = StatusTitle.entries(providers: model.enabledProviders, snapshots: model.snapshots, settings: model.settings)
+            let synthetic: [StatusEntry] = [
+                StatusEntry(provider: .claude, remaining: 14, tone: .warning),
+                StatusEntry(provider: .codex, remaining: 76, tone: .normal),
+                StatusEntry(provider: .gemini, remaining: 74, tone: .normal),
+                StatusEntry(provider: .opencodeGo, remaining: 0, tone: .critical),
+            ]
+            var claudeDash = synthetic
+            claudeDash[0] = StatusEntry(provider: .claude, remaining: nil, tone: .normal)
+            let cases: [(String, StatusTitle.Content)] = [
+                ("synthetic-full-4", StatusTitle.content(synthetic, mode: .full)),
+                ("synthetic-full-claude-dash", StatusTitle.content(claudeDash, mode: .full)),
+                ("synthetic-compact", StatusTitle.content(synthetic, mode: .compact)),
+                ("unavailable", .unavailable),
+                ("live-full", StatusTitle.content(live, mode: .full)),
+                ("live-compact", StatusTitle.content(live, mode: .compact)),
+            ]
+            var report = "case\timage_width_pt\tbutton_frame_width_pt\tstatus_item_window_width_pt\tcontent\n"
+            for (name, content) in cases {
+                status.debugShow(content)
+                // Let the status bar resize the variable-length item.
+                try? await Task.sleep(for: .seconds(0.5))
+                let imageWidth = button.image?.size.width ?? 0
+                report += String(
+                    format: "%@\t%.1f\t%.1f\t%.1f\t%@\n",
+                    name, imageWidth, button.frame.width, status.occupiedWidth ?? 0, describe(content)
+                )
+                for (variant, appearance, background, _) in variants {
+                    button.appearance = NSAppearance(named: appearance)
+                    writeDirect(button, to: directory.appending(path: "menubar-\(name)-\(variant).png"), scale: 2, background: background, padding: 8)
+                    writeDirect(button, to: directory.appending(path: "menubar-\(name)-zoom-\(variant).png"), scale: 6, background: background, padding: 2)
+                }
+                button.appearance = nil
             }
-            button.appearance = nil
+            status.render()
+            try? await Task.sleep(for: .seconds(0.5))
+
+            // Switching the mode like the Settings picker does (model.updateSettings, no explicit render): the title
+            // must follow through model observation alone. The original mode is restored afterwards.
+            let originalMode = model.settings.menuBarMode
+            for mode in [originalMode == .full ? MenuBarMode.compact : .full, originalMode] {
+                let imageBefore = button.image
+                let started = Date()
+                model.updateSettings { $0.menuBarMode = mode }
+                var waited = 0
+                while button.image === imageBefore && waited < 200 {
+                    try? await Task.sleep(for: .milliseconds(5))
+                    waited += 1
+                }
+                let latency = Date().timeIntervalSince(started) * 1000
+                try? await Task.sleep(for: .seconds(0.5))
+                report += String(
+                    format: "switch-to-%@\t%.1f\t%.1f\t%.1f\ttitle image replaced after %.0f ms%@\n",
+                    mode.rawValue, button.image?.size.width ?? 0, button.frame.width, status.occupiedWidth ?? 0,
+                    latency, button.image === imageBefore ? " (NOT replaced)" : ""
+                )
+            }
+            try? report.write(to: directory.appending(path: "widths.tsv"), atomically: true, encoding: .utf8)
         }
 
         // The real popover blends primary text with vibrancy, which cacheDisplay cannot capture. Render the same
@@ -69,6 +125,15 @@ enum DebugSnapshots {
 
         Log.app.info("Debug snapshots written")
         NSApp.terminate(nil)
+    }
+
+    private static func describe(_ content: StatusTitle.Content) -> String {
+        switch content {
+        case .unavailable:
+            "[glyph] –"
+        case .entries(let entries):
+            entries.map { "[\($0.provider.rawValue)] \($0.remaining.map { "\($0)%" } ?? "–")" }.joined(separator: " ")
+        }
     }
 
     private static func waitForRefreshes(_ model: AppModel) async {
@@ -173,3 +238,4 @@ enum DebugSnapshots {
         return rep
     }
 }
+#endif
