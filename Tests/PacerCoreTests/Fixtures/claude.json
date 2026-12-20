@@ -1,0 +1,8 @@
+{
+  "five_hour":{"utilization":70,"resets_at":"2026-12-21T06:24:50.123+00:00"},
+  "seven_day":{"utilization":20,"resets_at":"2026-12-25T10:00:00Z"},
+  "seven_day_opus":{"utilization":12},
+  "seven_day_sonnet":{"utilization":50},
+  "limits":[null,{"kind":"weekly_scoped","percent":"25","scope":{"model":{"display_name":"Sample Model"}},"resets_at":1800000000}],
+  "extra_usage":{"is_enabled":true,"utilization":42}
+}

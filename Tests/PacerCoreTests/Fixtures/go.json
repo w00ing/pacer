@@ -1,0 +1,5 @@
+{"usage":{
+  "rolling":{"status":"ok","percent":38,"resetsAt":"2026-12-20T18:00:00.123Z"},
+  "weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-12-21T00:00:00.000Z"},
+  "monthly":{"status":"ok","percent":81,"resetsAt":"2026-12-27T09:00:00.000Z"}
+}}
