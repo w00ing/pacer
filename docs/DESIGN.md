@@ -5,7 +5,7 @@ A lightweight macOS menu bar app that replaces CodexBar. It shows usage limits f
 ## Goals and non-goals
 
 **Goals**
-- Always-visible mini bars in the menu bar for the 5-hour, weekly and monthly limits of four providers
+- Always-visible percent remaining in the menu bar for each of four providers (their most constrained 5-hour, weekly or monthly limit)
 - Reset times and pace ("at this rate you run out at 17:40")
 - Threshold notifications
 - A `pacer` CLI built on the same core
@@ -35,7 +35,8 @@ Principle: reuse the credentials each tool has already stored, **read-only**, an
 - Windows: `five_hour` (5h), `seven_day` (weekly), `seven_day_opus` / `seven_day_sonnet`, per-model weekly limits in `limits[]`, `extra_usage` (monthly extra usage)
   - Fields: `utilization` (percent used), `resets_at` (ISO 8601)
 - On 429, honour `Retry-After`.
-- Keychain access: with Developer ID signing, "Always Allow" survives rebuilds. Claude Code may rewrite the item and drop the grant, which brings the prompt back. On failure we go stale quietly and never prompt repeatedly.
+- Keychain access: Pacer reads the item by running `/usr/bin/security find-generic-password -s <service> -a <user> -w` (then without `-a` if not found), the same reader Claude Code itself uses, so `security` is already on the item's access list and normally no prompt appears. Pacer never uses Security.framework for this foreign item. On failure we go stale quietly and never prompt repeatedly (automatic refresh stops until the user clicks Refresh).
+  - The account is the macOS user name. A stale item under another account (for example `root` from an old `sudo claude`) can exist; the user-named one is preferred.
 - (To verify) Check whether the Claude Code statusLine input JSON carries rate-limit data. If it does, it is a push source that needs no Keychain access.
 
 ### Codex
@@ -43,7 +44,7 @@ Principle: reuse the credentials each tool has already stored, **read-only**, an
   - Headers: `Authorization: Bearer <access_token>`, `ChatGPT-Account-Id: <account_id>`
   - Use `chatgpt_base_url` from `~/.codex/config.toml` when present.
 - Credentials: `tokens.access_token` and `tokens.account_id` in `~/.codex/auth.json` (`$CODEX_HOME` takes precedence)
-- Windows: `rate_limit.primary_window` (5h), `secondary_window` (weekly), `additional_rate_limits[]`
+- Windows: `rate_limit.primary_window`, `secondary_window`, `additional_rate_limits[]`. Classify by `limit_window_seconds`, not position: on the Pro plan (verified 2026-12-21) `primary_window` is the weekly window and `secondary_window` is null.
   - Fields: `used_percent`, `reset_at` (epoch seconds), `limit_window_seconds`
 - Fallback when the token has expired: launch `codex -s read-only -a never app-server` and call `account/rateLimits/read` over JSON-RPC. Codex refreshes its own token, so this is safe. Start it briefly and exit right away.
 
@@ -65,7 +66,7 @@ Principle: reuse the credentials each tool has already stored, **read-only**, an
   1. A Go API key entered in Pacer settings (stored in Pacer's own Keychain item). This is the documented, supported way and the recommended one.
   2. `~/.local/share/opencode/opencode.db` (SQLite, opened read-only), table `credential`, `active=1 AND integration_id IN ('opencode-go','opencode')`, preferring `opencode-go`. Use `key` or `access` from the `value` JSON.
   3. Legacy `~/.local/share/opencode/auth.json`, entry `opencode-go.key`
-- The docs do not say whether an OpenCode OAuth access token works on this endpoint. Verify during the first implementation.
+- The docs do not say whether an OpenCode OAuth access token works on this endpoint. Verified 2026-12-21: it does (HTTP 200).
 
 ## Pace
 
@@ -79,19 +80,26 @@ Each window has `used` (0–1), `resetsAt`, and `duration` (5h, 7d, month).
 
 ## UI
 
-### Menu bar icon
-- One NSImage with four columns of mini bars, one per provider. Each column has two rows: 5h on top, weekly below.
-- Template image (monochrome) so it follows the system menu bar colour. Only the cells over the threshold (default 80%) or far ahead of pace turn orange/red.
-- Providers that are not signed in are hidden. Order and visibility are configurable.
+### Menu bar item
+- One compact item per enabled provider: the provider's logo followed by the percent **remaining**, e.g. `[Claude] 62%  [OpenAI] 88%  [Gemini] 93%  [OpenCode] 40%`. Monospaced digits so the width stays stable.
+- Logos are small monochrome template images (about 14 pt) bundled as vector PDFs (`Resources/ProviderLogos`), so they follow the menu bar colour: Claude and OpenAI and Google Gemini marks from Simple Icons (CC0), the OpenCode mark from the opencode repository (MIT). The same logos appear in the popover card headers. Logos belong to their owners and identify the service only.
+- Each number is 100 − used of the provider's most constrained window: the minimum remaining across its 5-hour, weekly and monthly windows. Model-specific windows are ignored for this number.
+- `–` replaces the number when the provider is stale, errored or not configured.
+- Monochrome text that follows the system menu bar colour. A provider's percent text turns orange only when its remaining percent drops under the warning threshold (default 20% left = 80% used), red under the critical threshold (default 5% left). The logo always stays monochrome.
+- Order and visibility are configurable in settings.
+- Two display modes (Settings → Menu bar), switched instantly:
+  - **Full** (default): logo + remaining percent for every enabled provider.
+  - **Compact**: only the provider with the lowest remaining percent (ties go to the first in settings order; unavailable providers are skipped). If no provider has a value, the app glyph with `–`. Meant for crowded menu bars (many items plus the notch push wide items behind the overflow chevron).
+- Both modes are kept as narrow as possible: tight logo-to-number spacing, no extra padding. The tooltip always lists every provider.
 
-### Popover (MenuBarExtra, `.window` style)
-- Four provider cards, each with plan name, last updated time and one row per window.
+### Popover (`NSStatusItem` + `NSPopover` hosting SwiftUI)
+- Four provider cards, each with the provider logo, plan name, last updated time and one row per window.
 - Row: label / bar with pace tick / percent used / "resets in 2h 13m" / when relevant "runs out at 17:40 at this rate"
 - Footer: refresh, settings, quit.
 - Errors and stale state appear as one line inside the card with the cause and the fix.
 
 ### Settings (one small window)
-- Enable/disable and reorder providers, refresh interval, notification thresholds, OpenCode Go API key, launch at login (SMAppService), check for updates.
+- Enable/disable and reorder providers, menu bar mode (Full / Compact), refresh interval, notification thresholds and toggles, OpenCode Go API key, launch at login (SMAppService), install the command line tool, check for updates.
 
 ## Notifications
 - macOS notification (UserNotifications) the first time a window crosses a threshold (default 80% and 95%)
@@ -108,28 +116,32 @@ Each window has `used` (0–1), `resetsAt`, and `duration` (5h, 7d, month).
 
 ```
 pacer/
-  project.yml                 XcodeGen definition (app target + Sparkle)
-  Package.swift               PacerCore and the pacer CLI (SwiftPM)
+  Package.swift               PacerCore, the pacer CLI and the PacerApp executable (SwiftPM; Sparkle for the app only)
   Sources/
-    PacerCore/                UI-free core shared by the app and the CLI
-      Model/                  UsageWindow, ProviderSnapshot, Pace
-      Providers/              Claude, Codex, Antigravity, OpenCodeGo
-      Credentials/            Keychain reads, JSON files, SQLite (system libsqlite3)
-      Cache/                  Snapshot JSON cache
-    PacerApp/                 SwiftUI app
-      StatusIcon/             Mini bar NSImage renderer
+    PacerCore/                UI-free core shared by the app and the CLI (no dependencies)
+      Model.swift             UsageWindow, ProviderSnapshot, Pace, SnapshotStatus, ProviderError
+      Claude/Codex/Gemini/OpenCodeGo.swift   Providers and their pure parsers
+      Environment.swift       ProviderEnvironment (injectable HTTP, subprocess runner, clock), HTTP client
+      Commands.swift          Subprocess runner, executable lookup, Codex app-server JSON-RPC
+      PacerKeychain.swift     Pacer's own Keychain item (OpenCode Go API key)
+      Storage.swift           SnapshotCache, PacerSettings, PacerDefaults
+      UsageService.swift      Error → snapshot mapping, parallel refresh, CLI report/exit codes
+    PacerApp/                 AppKit + SwiftUI app (NSStatusItem + NSPopover)
+      StatusItem/             Menu bar title (logo + percent remaining, Full/Compact) and status item controller
       Popover/, Settings/
-      Scheduler.swift         Intervals, sleep/wake, backoff
-      Notifier.swift
+      Scheduler.swift         Per-provider intervals, sleep/wake, backoff, Retry-After
+      Notifier.swift          Threshold, pace and reset notifications
       Updater.swift           Sparkle
     pacer/                    CLI entry point
-  Tests/PacerCoreTests/       Fixture-based response parsing per provider, pace math
+  Resources/                  Info.plist template, AppIcon.iconset, ProviderLogos (vector PDFs + source SVGs)
+  scripts/                    build.sh, notarize.sh, appcast.sh, release.sh
+  Tests/PacerCoreTests/       Fixture-based response parsing per provider, pace math, runner, settings, CLI logic
 ```
 
 **Core types**
 ```swift
 struct UsageWindow { id: String; label: String; used: Double; resetsAt: Date?; duration: TimeInterval?; kind: .session|.weekly|.monthly|.model }
-struct ProviderSnapshot { provider: ProviderID; plan: String?; windows: [UsageWindow]; fetchedAt: Date; status: .ok|.stale(reason)|.error(reason)|.notConfigured }
+struct ProviderSnapshot { provider: ProviderID; plan: String?; windows: [UsageWindow]; fetchedAt: Date?; attemptedAt: Date; status: SnapshotStatus /* ok|stale|error|notConfigured + message + needsUserAction */; retryAfter: Date? }
 protocol UsageProvider { var id: ProviderID { get }; func fetch() async throws -> ProviderSnapshot }
 ```
 
@@ -143,16 +155,16 @@ protocol UsageProvider { var id: ProviderID { get }; func fetch() async throws -
 
 ## Build and release
 - Swift 6, macOS 15+, arm64 only (halves the bundle). Xcode 27.3.
-- The app bundle comes from an Xcode project generated by XcodeGen (with Sparkle); core and CLI are SwiftPM. The `.xcodeproj` is not committed.
-- Developer ID Application signing, `notarytool` notarization and stapling via a local `scripts/release.sh`.
-- Sparkle: EdDSA key, appcast.xml and zip published on GitHub Releases; feed URL on GitHub Pages or as a release asset.
+- Everything builds with SwiftPM (no Xcode project). `scripts/build.sh` builds the `PacerApp` and `pacer` products and assembles and signs `build/Pacer.app` by hand (Info.plist, `iconutil` icon, embedded Sparkle.framework thinned to arm64). XcodeGen was dropped because `xcodebuild` needs an admin-only first-launch step and the hand-assembled bundle is simpler.
+- Developer ID Application signing, `notarytool` notarization and stapling via local scripts (`scripts/release.sh`, `scripts/notarize.sh`, `scripts/appcast.sh`; see `docs/RELEASING.md`).
+- Sparkle: EdDSA key (private key in the login Keychain, account `com.wooyeong.pacer`), appcast.xml and zip published on GitHub Releases; feed URL `https://github.com/w00ing/pacer/releases/latest/download/appcast.xml` (a release asset).
 - License: MIT. We do not copy code from CodexBar (MIT); we only use its documentation of the endpoints as a reference.
 
 ## Risks
 - Every endpoint except OpenCode Go's is unofficial and can change without notice. Parse leniently (ignore unknown or missing fields), isolate failures to the card, and catch shape changes with fixture tests.
 - Claude token expiry: data can go stale while Claude Code is not in use. An intentional trade-off.
 - `agy usage` may be slow (seconds) or rate-limited.
-- The OpenCode OAuth token may be rejected by the Go usage endpoint. If so, guide the user to enter an API key.
+- The OpenCode OAuth token may be rejected by the Go usage endpoint. If so, guide the user to enter an API key. (Verified 2026-12-21: the OAuth access token from `opencode.db` is accepted.)
 
 ## Milestones
 1. **M1 core + CLI**: fetch all four providers, pace math, `pacer status`. Confirm real values for all four on a real account.
