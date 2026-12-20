@@ -4,17 +4,22 @@ import PacerCore
 
 /// Runs an independent refresh loop per provider.
 ///
-/// - Interval: `settings.refreshInterval` (Gemini at least 300 s), doubled in Low Power Mode.
-/// - Failures back off exponentially (interval × 2^n, capped at 30 min).
-/// - Every trigger (launch, timer, popover, wake, manual Refresh, settings) goes through `request`, which never starts
-///   a fetch before the earliest allowed attempt: a 429 Retry-After and Gemini's 5-minute minimum hold for all
-///   triggers, the failure backoff for the automatic ones. A trigger that comes too early schedules the fetch instead.
-/// - `needsUserAction` halts a provider, also across launches (restored from the cache), until a manual Refresh,
-///   a new OpenCode Go key, or turning the provider off and on again.
-/// - A per-provider generation drops results fetched under a configuration that changed while they were in flight
-///   (provider turned off, new key); the replacement fetch starts once the old one finishes.
-/// - Sleep pauses all loops; wake refreshes everything that is allowed to refresh.
-/// Timers are `Task.sleep` with tolerance, so nothing ticks while idle between refreshes.
+/// One rule decides when the next attempt may start (`earliestAttempt`); the request gate, the timer after each
+/// result, interval and power changes all use it, and a fetch starts only once that time has strictly passed:
+/// - A server's Retry-After, when pending, replaces the interval and the failure backoff (at least 10 s after the
+///   last attempt, so a Retry-After of 0 cannot loop). It is tracked per provider, independently of the snapshots
+///   the model accepts, so a deadline returned by a discarded (stale) request still holds.
+/// - Gemini's 5-minute minimum between attempts always holds.
+/// - Otherwise timers wait for the interval (`settings.refreshInterval`, Gemini at least 300 s, doubled in Low Power
+///   Mode), or for the failure backoff (interval × 2^n, capped at 30 min) after failures. Popover, wake and launch
+///   keep the backoff but not the interval; a manual Refresh and a configuration change skip both.
+/// A trigger that comes too early schedules the attempt for the earliest allowed time instead.
+///
+/// `needsUserAction` halts a provider, also across launches (restored from the cache), until a manual Refresh,
+/// a new OpenCode Go key, or turning the provider off and on again. A per-provider generation drops results fetched
+/// under a configuration that changed while they were in flight (provider turned off, new key); the replacement
+/// fetch starts once the old one finishes. Sleep pauses all loops; wake refreshes what is allowed to refresh.
+/// Timers are `Task.sleep` with tolerance (never early), so nothing ticks while idle between refreshes.
 @MainActor
 final class Scheduler {
     /// Called after each result is merged into the model, with (new, previous). Never called for discarded results.
@@ -23,8 +28,25 @@ final class Scheduler {
     private enum Trigger {
         case launch, timer, popover, wake, manual, reconfigured
 
-        /// A manual Refresh and a configuration change start over; automatic triggers keep the failure backoff.
-        var resetsBackoff: Bool { self == .manual || self == .reconfigured }
+        var cadence: Cadence {
+            switch self {
+            case .timer: .regular
+            case .launch, .popover, .wake: .keepBackoff
+            case .manual, .reconfigured: .hardDeadlinesOnly
+            }
+        }
+    }
+
+    /// Which soft limits an attempt waits for, loosest first. Retry-After and Gemini's minimum always hold.
+    private enum Cadence: Int, Comparable {
+        /// Manual Refresh, configuration change.
+        case hardDeadlinesOnly
+        /// Also the failure backoff: popover, wake, launch with stale or failed cached data.
+        case keepBackoff
+        /// The interval, or the backoff after failures: timers.
+        case regular
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
     private let model: AppModel
@@ -38,6 +60,10 @@ final class Scheduler {
     private var generations: [ProviderID: Int] = [:]
     /// Providers whose replacement fetch starts as soon as their in-flight, now stale, fetch finishes.
     private var queued: Set<ProviderID> = []
+    /// Pending Retry-After deadlines. Served (removed) by the next attempt, which the gate starts only after them.
+    private var retryDeadlines: [ProviderID: Date] = [:]
+    /// The loosest cadence an early trigger asked for that no attempt has served yet; the next timer honours it.
+    private var requestedCadence: [ProviderID: Cadence] = [:]
     /// Start of the latest attempt in this run (the cache's `attemptedAt` covers earlier runs).
     private var lastAttempts: [ProviderID: Date] = [:]
     private var failures: [ProviderID: Int] = [:]
@@ -49,6 +75,8 @@ final class Scheduler {
     private static let maxBackoff: TimeInterval = 30 * 60
     /// agy documents no rate limit for Gemini's quota endpoint, so attempts stay at least this far apart.
     static let geminiMinimumInterval: TimeInterval = 300
+    /// Minimum gap after an attempt when a Retry-After is pending, against `Retry-After: 0` (or a past date) loops.
+    static let retryAfterFloor: TimeInterval = 10
     private static let popoverStaleAfter: TimeInterval = 60
     private static let wakeDelay: TimeInterval = 5
 
@@ -64,34 +92,31 @@ final class Scheduler {
 
     // MARK: Lifecycle
 
-    /// Schedules every enabled provider. Providers whose cached data is fresh wait for their next due time;
-    /// providers that needed user action stay halted; cached Retry-After deadlines are honoured.
+    /// Schedules every enabled provider. Fresh cached data waits for its next due time, providers that needed user
+    /// action stay halted, cached Retry-After deadlines hold.
     func start() {
         observeSystem()
+        for snapshot in model.snapshots.values {
+            if let retryAfter = snapshot.retryAfter {
+                retryDeadlines[snapshot.provider] = Self.latestPossible(cached: retryAfter)
+            }
+        }
         let now = Date()
         for id in model.enabledProviders {
-            if let snapshot = model.snapshot(for: id) {
-                if snapshot.status.needsUserAction {
-                    halted.insert(id)
-                    Log.scheduler.info("\(id.rawValue, privacy: .public) needed user action last time; automatic refresh stays paused")
-                    continue
-                }
-                if snapshot.status.state == .ok {
-                    let due = snapshot.attemptedAt.addingTimeInterval(baseInterval(for: id))
-                    if due.timeIntervalSince(now) > 1 {
-                        schedule(id, at: due, now: now)
-                        continue
-                    }
-                }
+            let snapshot = model.snapshot(for: id)
+            if snapshot?.status.needsUserAction == true {
+                halted.insert(id)
+                Log.scheduler.info("\(id.rawValue, privacy: .public) needed user action last time; automatic refresh stays paused")
+                continue
             }
-            request(id, .launch, now: now)
+            request(id, snapshot?.status.state == .ok ? .timer : .launch, now: now)
         }
     }
 
     // MARK: Triggers
 
-    /// Manual Refresh: resumes halted providers and resets the backoff. A pending Retry-After and Gemini's minimum
-    /// interval still hold; such providers refresh as soon as they are allowed to. In-flight fetches are not repeated.
+    /// Manual Refresh: resumes halted providers and resets the backoff. Retry-After and Gemini's minimum still hold;
+    /// such providers refresh as soon as they are allowed to. In-flight fetches are not repeated.
     func refreshAll() {
         let now = Date()
         for id in model.enabledProviders {
@@ -124,12 +149,13 @@ final class Scheduler {
         let wasEnabled = Set(old.enabledProviders)
         let isEnabled = Set(new.enabledProviders)
         for id in wasEnabled.subtracting(isEnabled) {
-            // Turned off: stop the loop and drop whatever is in flight.
+            // Turned off: stop the loop and drop whatever is in flight. Retry-After deadlines stay.
             cancelTimer(id)
             invalidate(id)
             queued.remove(id)
             halted.remove(id)
             failures[id] = 0
+            requestedCadence[id] = nil
         }
         for id in new.enabledProviders where !wasEnabled.contains(id) {
             // Turned (back) on: a fresh start, still within Retry-After and Gemini's minimum interval.
@@ -138,7 +164,7 @@ final class Scheduler {
         }
         if old.refreshInterval != new.refreshInterval {
             for id in new.enabledProviders where wasEnabled.contains(id) {
-                reschedule(id)
+                request(id, .timer)
             }
         }
     }
@@ -150,48 +176,73 @@ final class Scheduler {
         timers[id] == nil ? nil : dueDates[id]
     }
 
+    /// The provider's pending Retry-After deadline, if any.
+    func retryDeadline(for id: ProviderID) -> Date? {
+        retryDeadlines[id]
+    }
+
     func isHalted(_ id: ProviderID) -> Bool {
         halted.contains(id)
     }
 
     // MARK: Gate
 
-    /// Starts a fetch now if one is allowed, otherwise schedules it for the earliest allowed time.
+    /// Starts a fetch if `earliestAttempt` has passed, otherwise (re)schedules the provider's timer for it.
     private func request(_ id: ProviderID, _ trigger: Trigger, now: Date = Date()) {
         guard !asleep, !halted.contains(id), fetches[id] == nil, model.enabledProviders.contains(id) else { return }
-        if let earliest = earliestAttempt(id, trigger: trigger, now: now) {
-            // Keep an earlier timer (it re-checks when it fires); otherwise wait for the earliest allowed time.
-            if let due = nextAttempt(for: id), due <= earliest { return }
-            Log.scheduler.debug("\(id.rawValue, privacy: .public) waits \(Int(earliest.timeIntervalSince(now)), privacy: .public) s before the next attempt")
-            schedule(id, at: earliest, now: now)
-        } else {
+        let cadence = min(trigger.cadence, requestedCadence[id] ?? .regular)
+        let earliest = earliestAttempt(id, cadence: cadence)
+        if earliest <= now {
             fetch(id)
+            return
         }
+        if cadence < .regular {
+            requestedCadence[id] = cadence
+        }
+        if dueDates[id] != earliest {
+            Log.scheduler.debug("\(id.rawValue, privacy: .public) next attempt in \(Int(earliest.timeIntervalSince(now).rounded(.up)), privacy: .public) s")
+        }
+        schedule(id, at: earliest, now: now)
     }
 
-    /// The earliest time the next attempt may start, or nil if it may start now.
-    private func earliestAttempt(_ id: ProviderID, trigger: Trigger, now: Date) -> Date? {
+    /// The one rule for when the next attempt may start. See the type's documentation.
+    private func earliestAttempt(_ id: ProviderID, cadence: Cadence) -> Date {
+        let last = lastAttempt(id)
         var earliest = Date.distantPast
-        // A server-sent Retry-After holds for every trigger, manual Refresh included.
-        if let retryAfter = model.snapshot(for: id)?.retryAfter {
-            earliest = max(earliest, retryAfter)
+        if id == .gemini, let last {
+            earliest = last.addingTimeInterval(Self.geminiMinimumInterval)
         }
-        if let last = lastAttempt(id) {
-            if id == .gemini {
-                earliest = max(earliest, last.addingTimeInterval(Self.geminiMinimumInterval))
+        if let retryAfter = retryDeadlines[id] {
+            // The server's instruction replaces the interval and the backoff.
+            var deadline = retryAfter
+            if let last {
+                deadline = max(deadline, last.addingTimeInterval(Self.retryAfterFloor))
             }
-            if !trigger.resetsBackoff, (failures[id] ?? 0) > 0 {
-                earliest = max(earliest, last.addingTimeInterval(backoff(for: id)))
-            }
+            return max(earliest, deadline)
         }
-        // Within a second counts as now (timer tolerance, Task.sleep's clock versus Date).
-        return earliest.timeIntervalSince(now) > 1 ? earliest : nil
+        guard let last else { return earliest }
+        switch cadence {
+        case .regular:
+            return max(earliest, last.addingTimeInterval(regularDelay(for: id)))
+        case .keepBackoff:
+            guard (failures[id] ?? 0) > 0 else { return earliest }
+            return max(earliest, last.addingTimeInterval(backoff(for: id)))
+        case .hardDeadlinesOnly:
+            return earliest
+        }
     }
 
     private func lastAttempt(_ id: ProviderID) -> Date? {
         let cached = model.snapshot(for: id)?.attemptedAt
-        guard let current = lastAttempts[id] else { return cached }
+        // No attempt in this run yet: the time comes from the cache file.
+        guard let current = lastAttempts[id] else { return cached.map(Self.latestPossible(cached:)) }
         return max(current, cached ?? current)
+    }
+
+    /// The cache file stores dates in whole seconds (ISO 8601, truncated), so a time read from it may be up to a
+    /// second early. Hard deadlines built on such a time use the end of that second.
+    private static func latestPossible(cached date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down) + 1)
     }
 
     // MARK: Loop
@@ -210,6 +261,9 @@ final class Scheduler {
         let generation = generations[id, default: 0]
         let started = Date()
         lastAttempts[id] = started
+        // The gate only gets here once any Retry-After has passed: this attempt serves it, as it serves early requests.
+        retryDeadlines[id] = nil
+        requestedCadence[id] = nil
         model.setRefreshing(id, true)
         fetches[id] = Task { [weak self] in
             let result = await UsageService.refresh(provider, previous: previous, now: started)
@@ -220,6 +274,10 @@ final class Scheduler {
     private func finish(_ id: ProviderID, _ snapshot: ProviderSnapshot, generation: Int) {
         fetches[id] = nil
         model.setRefreshing(id, false)
+        // A Retry-After binds the provider whatever happens to the rest of the result, even if it is discarded below.
+        if let retryAfter = snapshot.retryAfter {
+            retryDeadlines[id] = max(retryDeadlines[id] ?? retryAfter, retryAfter)
+        }
         guard generation == generations[id, default: 0], model.enabledProviders.contains(id) else {
             // Fetched under a configuration that changed meanwhile: the result (or its failure) no longer applies.
             Log.scheduler.info("\(id.rawValue, privacy: .public) result discarded: the provider changed while it was loading")
@@ -243,11 +301,7 @@ final class Scheduler {
             Log.scheduler.info("\(id.rawValue, privacy: .public) needs user action; automatic refresh paused")
             return
         }
-        guard !asleep else { return }
-        // Measured from the attempt's start, like the gate, launch and reschedule.
-        let now = Date()
-        let due = (lastAttempts[id] ?? now).addingTimeInterval(regularDelay(for: id))
-        schedule(id, at: max(due, now), now: now)
+        request(id, .timer)
     }
 
     /// Resumes a provider after a configuration change: clears the halt and backoff, then fetches now, as soon as
@@ -264,22 +318,6 @@ final class Scheduler {
 
     private func invalidate(_ id: ProviderID) {
         generations[id, default: 0] += 1
-    }
-
-    /// Moves the next regular refresh after an interval or Low Power Mode change.
-    private func reschedule(_ id: ProviderID) {
-        guard !asleep, !halted.contains(id), fetches[id] == nil, model.enabledProviders.contains(id) else { return }
-        let now = Date()
-        guard let last = lastAttempt(id) else {
-            request(id, .timer, now: now)
-            return
-        }
-        let due = last.addingTimeInterval(regularDelay(for: id))
-        if due.timeIntervalSince(now) > 1 {
-            schedule(id, at: due, now: now)
-        } else {
-            request(id, .timer, now: now)
-        }
     }
 
     private func schedule(_ id: ProviderID, at date: Date, now: Date) {
@@ -303,7 +341,7 @@ final class Scheduler {
     private func timerFired(_ id: ProviderID) {
         timers[id] = nil
         dueDates[id] = nil
-        // The gate re-checks Retry-After, Gemini's minimum and the backoff.
+        // The gate re-checks everything; if the clock is a hair early it reschedules for the remainder.
         request(id, .timer)
     }
 
@@ -328,7 +366,7 @@ final class Scheduler {
         return min(base * pow(2, Double(min(failureCount, 10))), max(base, Self.maxBackoff))
     }
 
-    /// Delay from one attempt to the next regular one. Retry-After is enforced by the gate when the timer fires.
+    /// Delay from one attempt to the next regular one when no Retry-After is pending.
     private func regularDelay(for id: ProviderID) -> TimeInterval {
         (failures[id] ?? 0) > 0 ? backoff(for: id) : baseInterval(for: id)
     }
@@ -380,7 +418,7 @@ final class Scheduler {
 
     private func powerStateChanged() {
         for id in model.enabledProviders where timers[id] != nil {
-            reschedule(id)
+            request(id, .timer)
         }
     }
 }

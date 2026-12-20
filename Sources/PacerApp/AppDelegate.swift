@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let model = AppModel()
         model.loadCache()
-        let notifier = Notifier()
+        let notifier = Notifier(currentSettings: { [weak model] in model?.settings ?? .default })
         let scheduler = Scheduler(model: model)
         let updater = Updater()
 

@@ -5,26 +5,41 @@ import UserNotifications
 /// Threshold, pace and reset notifications.
 ///
 /// Each alert fires at most once per key. Keys are `provider|windowID|resetsAtEpoch|threshold` (threshold in whole
-/// percent, or `pace` / `reset`). A key is persisted in UserDefaults only after the system accepted its notification,
-/// so an alert that could not be shown (not authorised yet, or `add` failed) fires on a later update in the same
-/// window. Keys are pruned once their reset is past.
+/// percent, or `pace` / `reset`). A key is persisted in UserDefaults only after the system accepted a notification
+/// covering it, so an alert that could not be shown (not authorised yet, or `add` failed) fires on a later update in
+/// the same window. Keys are deduplicated individually: an alert is posted if at least one of its keys is neither
+/// fired nor being posted by another alert, and it marks only those keys. Right before posting, an alert is checked
+/// again and dropped if its window has reset or its provider or notification type was turned off meanwhile. Reset
+/// alerts that could not be posted are retried on later updates for an hour, since the next snapshot no longer shows
+/// the transition. Keys are pruned once their reset is past.
 @MainActor
 final class Notifier {
     private static let firedKeysDefaultsKey = "notifier.firedKeys.v1"
+    /// How long an undelivered reset alert is retried.
+    static let resetRetention: TimeInterval = 3_600
 
     private let defaults: UserDefaults
     private let sink: any NotificationSink
+    /// The settings now, for the check right before posting.
+    private let currentSettings: @MainActor () -> PacerSettings
     /// key → resetsAt epoch seconds (0 when the window has no reset time).
     private var fired: [String: Double]
     /// Keys whose notification is waiting for authorisation or `add`. Not fired yet, but never posted twice.
     private var pending: Set<String> = []
+    /// Reset alerts detected but not posted yet, by key.
+    private var undeliveredResets: [String: Alert] = [:]
     /// Shared by concurrent deliveries so the permission prompt is requested once.
     private var authorization: Task<Bool, Never>?
     private var loggedNotAuthorized = false
 
-    init(defaults: UserDefaults = PacerDefaults.shared, sink: any NotificationSink = UserNotificationSink()) {
+    init(
+        defaults: UserDefaults = PacerDefaults.shared,
+        sink: any NotificationSink = UserNotificationSink(),
+        currentSettings: @escaping @MainActor () -> PacerSettings
+    ) {
         self.defaults = defaults
         self.sink = sink
+        self.currentSettings = currentSettings
         self.fired = (defaults.dictionary(forKey: Self.firedKeysDefaultsKey) as? [String: Double]) ?? [:]
     }
 
@@ -37,6 +52,7 @@ final class Notifier {
     /// Evaluates one provider update.
     func process(_ snapshot: ProviderSnapshot, previous: ProviderSnapshot?, settings: PacerSettings, now: Date = Date()) {
         if prune(now: now) { persist() }
+        retryUndeliveredResets(now: now)
         // Only fresh data triggers alerts; stale values were already evaluated when they were fresh.
         guard snapshot.status.state == .ok else { return }
         let provider = snapshot.provider
@@ -62,10 +78,13 @@ final class Notifier {
                         body += "."
                     }
                     deliver(Alert(
+                        kind: .pace,
+                        provider: provider,
                         identifier: key,
                         marks: [key: Double(epoch)],
                         title: "\(provider.displayName) \(window.label) is running out early",
-                        body: body
+                        body: body,
+                        validUntil: window.resetsAt
                     ))
                 }
             }
@@ -78,10 +97,12 @@ final class Notifier {
 
     // MARK: Rules
 
-    /// One alert per update for the highest crossed threshold, if it has not fired yet. The alert covers every
-    /// threshold crossed for the first time (a jump from 70 % to 97 % crosses 80 % and 95 %); all of their keys are
-    /// marked once that alert was posted. A lower threshold first crossed after a higher one already fired (because
-    /// the thresholds changed) is left unmarked and unposted: the earlier, more severe alert already covered it.
+    /// One alert per update for the highest crossed threshold, if it has not fired and is not being posted. The
+    /// alert covers every threshold crossed for the first time (a jump from 70 % to 97 % crosses 80 % and 95 %),
+    /// except keys another alert is already posting (an 82 % warning still waiting for authorisation keeps its key;
+    /// the 97 % critical alert is posted anyway and marks only 95). A lower threshold first crossed after a higher one
+    /// already fired (because the thresholds changed) is left unmarked and unposted: the earlier, more severe alert
+    /// already covered it.
     private func evaluateThresholds(_ window: UsageWindow, provider: ProviderID, epoch: Int, settings: PacerSettings, now: Date) {
         let thresholds = Array(Set([settings.warningThreshold, settings.criticalThreshold])).sorted()
 
@@ -98,11 +119,10 @@ final class Notifier {
         let crossed = thresholds.filter { window.used >= $0 }
         guard let highest = crossed.last else { return }
         let highestKey = Self.key(provider, window.id, epoch, Self.percentKey(highest))
-        guard fired[highestKey] == nil else { return }
+        guard fired[highestKey] == nil, !pending.contains(highestKey) else { return }
         var marks: [String: Double] = [:]
         for threshold in crossed {
-            let key = Self.key(provider, window.id, epoch, Self.percentKey(threshold))
-            if fired[key] == nil { marks[key] = Double(epoch) }
+            marks[Self.key(provider, window.id, epoch, Self.percentKey(threshold))] = Double(epoch)
         }
 
         var body: String
@@ -115,10 +135,13 @@ final class Notifier {
             body = body.isEmpty ? "Almost at the limit." : "Almost at the limit. " + body
         }
         deliver(Alert(
+            kind: .threshold,
+            provider: provider,
             identifier: highestKey,
             marks: marks,
             title: "\(provider.displayName) \(window.label) at \(Format.percent(window.used))",
-            body: body
+            body: body,
+            validUntil: window.resetsAt
         ))
     }
 
@@ -139,13 +162,16 @@ final class Notifier {
             }
             guard didReset else { continue }
             let key = Self.key(snapshot.provider, old.id, Int(oldReset.timeIntervalSince1970), "reset")
-            guard fired[key] == nil else { continue }
+            guard fired[key] == nil, undeliveredResets[key] == nil else { continue }
             // Keep the key until a day after the old reset so a re-delivered snapshot cannot repeat it.
-            deliver(Alert(
+            deliverReset(Alert(
+                kind: .reset,
+                provider: snapshot.provider,
                 identifier: key,
                 marks: [key: oldReset.timeIntervalSince1970 + 86_400],
                 title: "\(snapshot.provider.displayName) \(new.label) reset",
-                body: "Now at \(Format.percent(new.used))."
+                body: "Now at \(Format.percent(new.used)).",
+                validUntil: now.addingTimeInterval(Self.resetRetention)
             ))
         }
     }
@@ -153,30 +179,90 @@ final class Notifier {
     // MARK: Delivery
 
     private struct Alert {
+        enum Kind {
+            case threshold, pace, reset
+        }
+
+        var kind: Kind
+        var provider: ProviderID
         var identifier: String
         /// Keys to persist (key → prune epoch) once the notification was added.
         var marks: [String: Double]
         var title: String
         var body: String
+        /// After this the alert is pointless: the window's reset (thresholds, pace) or the retry limit (resets).
+        var validUntil: Date?
     }
 
-    /// Posts after authorisation; marks the alert's keys only once the system accepted it.
-    private func deliver(_ alert: Alert) {
-        let keys = Set(alert.marks.keys)
-        guard !keys.isEmpty, pending.isDisjoint(with: keys) else { return }
+    private enum Outcome {
+        case posted
+        /// Not authorised, or `add` failed. Its keys stay unmarked.
+        case undelivered
+        /// No longer valid when its turn came.
+        case dropped
+    }
+
+    /// Posts after authorisation and a last validity check; marks the keys it covers only once the system accepted it.
+    private func deliver(_ alert: Alert, completion: ((Outcome) -> Void)? = nil) {
+        // Per key: a key that fired, or that another alert is posting, is not this alert's to mark.
+        let keys = Set(alert.marks.keys.filter { fired[$0] == nil && !pending.contains($0) })
+        guard !keys.isEmpty else { return }
         pending.formUnion(keys)
         let sink = self.sink
         Task {
-            var posted = false
+            var outcome = Outcome.undelivered
             if await authorized() {
-                posted = await sink.add(identifier: alert.identifier, title: alert.title, body: alert.body)
+                if isValid(alert, now: Date()) {
+                    if await sink.add(identifier: alert.identifier, title: alert.title, body: alert.body) {
+                        outcome = .posted
+                    }
+                } else {
+                    outcome = .dropped
+                }
             }
             pending.subtract(keys)
-            guard posted else { return }
-            for (key, epoch) in alert.marks {
-                fired[key] = epoch
+            if outcome == .posted {
+                for key in keys {
+                    fired[key] = alert.marks[key]
+                }
+                persist()
             }
-            persist()
+            completion?(outcome)
+        }
+    }
+
+    /// Whether the alert still applies: its window has not reset, and its provider and notification type are on.
+    private func isValid(_ alert: Alert, now: Date) -> Bool {
+        if let validUntil = alert.validUntil, validUntil <= now { return false }
+        let settings = currentSettings()
+        guard settings.enabledProviders.contains(alert.provider) else { return false }
+        switch alert.kind {
+        case .threshold: return settings.notifyThresholds
+        case .pace: return settings.notifyPace
+        case .reset: return settings.notifyReset
+        }
+    }
+
+    /// Reset alerts stay queued until posted or no longer valid.
+    private func deliverReset(_ alert: Alert) {
+        undeliveredResets[alert.identifier] = alert
+        deliver(alert) { [weak self] outcome in
+            switch outcome {
+            case .posted, .dropped:
+                self?.undeliveredResets[alert.identifier] = nil
+            case .undelivered:
+                break
+            }
+        }
+    }
+
+    private func retryUndeliveredResets(now: Date) {
+        for (key, alert) in undeliveredResets {
+            if fired[key] != nil || !isValid(alert, now: now) {
+                undeliveredResets[key] = nil
+            } else if !pending.contains(key) {
+                deliverReset(alert)
+            }
         }
     }
 
@@ -223,6 +309,7 @@ final class Notifier {
         String(Int((threshold * 100).rounded()))
     }
 }
+
 
 /// Where notifications go. The app uses `UserNotificationSink`; a test harness can substitute its own.
 protocol NotificationSink: Sendable {

@@ -13,6 +13,13 @@ struct StatusEntry: Equatable, Sendable {
     /// Whole percent remaining (0...100); nil shows an en dash (stale, error, not configured, or no window).
     var remaining: Int?
     var tone: Tone
+    /// The unrounded remaining fraction, for picking compact mode's provider (0.9 % and 0 % both show "0%").
+    var exactRemaining: Double? = nil
+
+    /// Equal when they look the same: the exact fraction is not shown, so a change in it alone needs no redraw.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.provider == rhs.provider && lhs.remaining == rhs.remaining && lhs.tone == rhs.tone
+    }
 }
 
 /// Builds the menu bar title: `[logo]62% [logo]88% …` for the enabled providers in settings order (full mode), or
@@ -44,7 +51,7 @@ enum StatusTitle {
             } else {
                 tone = .normal
             }
-            return StatusEntry(provider: provider, remaining: wholePercent(remaining), tone: tone)
+            return StatusEntry(provider: provider, remaining: wholePercent(remaining), tone: tone, exactRemaining: remaining)
         }
     }
 
@@ -81,9 +88,12 @@ enum StatusTitle {
             // back to the app glyph.
             return entries.isEmpty ? .unavailable : .entries(entries)
         case .compact:
-            // The provider with the least remaining; providers without a number are ignored. `min(by:)` keeps the
-            // first of equal elements, so ties go to the first in settings order.
-            let numbered = entries.compactMap { entry in entry.remaining.map { (entry, $0) } }
+            // The provider with the least actual remaining (compared unrounded, floored only for display); providers
+            // without a number are ignored. `min(by:)` keeps the first of equal elements, so exact ties go to the
+            // first in settings order.
+            let numbered = entries.compactMap { entry in
+                entry.remaining.map { (entry, entry.exactRemaining ?? Double($0) / 100) }
+            }
             guard let lowest = numbered.min(by: { $0.1 < $1.1 }) else { return .unavailable }
             return .entries([lowest.0])
         }
