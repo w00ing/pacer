@@ -1,6 +1,15 @@
 # Handoff
 
-State as of 2026-12-21, version 0.1.0 (unreleased). Milestones M1–M4 from [DESIGN.md](DESIGN.md) are implemented; nothing is published yet.
+State as of 2026-12-22. Milestones M1–M4 from [DESIGN.md](DESIGN.md) are done and **0.1.0 is released**: <https://github.com/w00ing/pacer/releases/tag/v0.1.0> (tag `v0.1.0` at `90f6bc1`, build 9).
+
+## Release 0.1.0
+
+- Assets: `Pacer-0.1.0.zip` (1,570,614 bytes, sha256 `76006218ba74b1bfaf4d0cf0cc481a65cb14992cc6feef0c232818a30ad6adbd`) and `appcast.xml`.
+- Feed: <https://github.com/w00ing/pacer/releases/latest/download/appcast.xml> resolves publicly (HTTP 200) to the 0.1.0 appcast.
+- Verified on the downloaded zip: `codesign --verify --deep --strict` valid, `spctl -a -vv -t exec` accepted (Notarized Developer ID), `stapler validate` ok; the appcast enclosure URL and length match the zip and its EdDSA signature verifies against `SUPublicEDKey` from the app's Info.plist.
+- Installed at `/Applications/Pacer.app` on the maintainer's Mac and on the second Mac (`minimi`).
+- Update check verified without the GUI: the public appcast lists 0.1.0 (build 9) as its newest item and the installed app has `CFBundleVersion` 9 and the same `SUFeedURL`, so Sparkle has nothing newer to offer. **Still pending:** clicking Settings → Check for Updates in the app and seeing "You're up to date" (skipped so as not to interfere with the user's screen).
+- The Sparkle private key is backed up outside the repo at `~/.config/pacer/sparkle-ed25519-private.key` (mode 600, folder 700). The appcast was signed from that file (`SPARKLE_KEY_FILE`), so no Keychain prompt was needed. Keep a second copy somewhere safe (password manager); losing it means existing installs can't verify future updates.
 
 ## What exists
 
@@ -27,16 +36,16 @@ State as of 2026-12-21, version 0.1.0 (unreleased). Milestones M1–M4 from [DES
 - **Claude currently returns `five_hour: null`** for this account; only weekly + model-scoped weekly windows show. Precise fields (`utilization_precise`, `percent_precise`) are preferred.
 - **The CLI never reads Pacer's own Keychain item** (it would prompt, since the item's ACL trusts only Pacer.app); `--refresh` falls back to OpenCode's own credentials.
 - Bundle id `com.wooyeong.pacer`; app executable `PacerApp` (so it can't collide with `pacer` on a case-insensitive disk).
-- Sparkle 2.11.0, feed `https://github.com/w00ing/pacer/releases/latest/download/appcast.xml`, public key in `Resources/Info.plist`, private key in the login Keychain (account `com.wooyeong.pacer`).
+- Sparkle 2.11.0, feed `https://github.com/w00ing/pacer/releases/latest/download/appcast.xml`, public key in `Resources/Info.plist`, private key in the login Keychain (account `com.wooyeong.pacer`) and backed up to `~/.config/pacer/sparkle-ed25519-private.key`.
+- Notarization uses the existing notarytool keychain profile `Sway` (same team); pass `NOTARY_PROFILE=Sway` or store a `pacer` profile.
 - **Decided by the user (2026-12-21):** the memory budget is measured by physical footprint, not RSS; the `%` sign stays in the menu bar; a jump across several thresholds posts one alert for the highest threshold; a provider stopped by an error that needs the user resumes only on manual Refresh, a credential change, or toggling the provider (not on other settings changes).
 - Debug launch options (`--snapshot-dir`, `--open-popover`, `--open-settings`) exist only in `scripts/build.sh --debug` builds. The `debugDisableClaudeKeychain` default / `PACER_DISABLE_CLAUDE_KEYCHAIN=1` env var still exist as a developer safety switch; they are unset on this machine and not set by any shipped code.
 
 ## Next steps
 
-1. First release (not yet approved; no tags, releases or appcast exist): store a notarytool profile named `pacer` (or pass `NOTARY_PROFILE=...`), then `scripts/release.sh`. The first appcast signing shows a one-time Keychain prompt for the Sparkle key. Then run the printed `gh release create` command. See [RELEASING.md](RELEASING.md).
-2. Back up the Sparkle private key (`generate_keys --account com.wooyeong.pacer -x <file>`, keep it out of the repo).
-3. Optional: statusLine push source for Claude (DESIGN.md "to verify").
-4. Not exercised at runtime yet: popover scrolling with many windows, CLI-symlink replace confirmation, Settings refresh on reactivation, Sparkle update flow against a real appcast, OpenCode Go API key save/remove in the Keychain.
+1. Next release: bump `PacerInfo.version`, commit, seed the cumulative feed with `mkdir -p dist && curl -L -o dist/appcast.xml https://github.com/w00ing/pacer/releases/latest/download/appcast.xml`, then `NOTARY_PROFILE=Sway SPARKLE_KEY_FILE=~/.config/pacer/sparkle-ed25519-private.key scripts/release.sh` and run the printed `gh release create` command. See [RELEASING.md](RELEASING.md). The real Sparkle update path (0.1.0 → newer) is first exercised then.
+2. Optional: statusLine push source for Claude (DESIGN.md "to verify").
+3. Not exercised at runtime yet: popover scrolling with many windows, CLI-symlink replace confirmation, Settings refresh on reactivation, OpenCode Go API key save/remove in the Keychain.
 
 ## How to verify
 

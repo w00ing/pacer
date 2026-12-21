@@ -4,7 +4,17 @@ A lightweight macOS menu bar app that shows your AI coding plan limits at a glan
 
 The menu bar shows each provider's logo and the percent you have left on its tightest limit. Click it for the details: for each 5-hour, weekly and monthly window, how much you have used, when it resets, and whether you are on pace to run out before then.
 
-> Status: pre-release (0.1.0). No published builds yet. See [docs/DESIGN.md](docs/DESIGN.md) and [docs/HANDOFF.md](docs/HANDOFF.md).
+## Install
+
+Requires macOS 15 or later on Apple Silicon.
+
+1. Download `Pacer-<version>.zip` from the [latest release](https://github.com/w00ing/pacer/releases/latest).
+2. Unzip it and move `Pacer.app` to `/Applications`.
+3. Open it. Pacer lives in the menu bar (no Dock icon). Builds are signed and notarized, and Pacer updates itself through Sparkle (Settings → Check for Updates).
+
+Pacer uses the CLIs you are already signed in to: Claude Code, Codex, the Antigravity CLI (`agy`) and OpenCode. Providers you don't use show `–` and can be hidden in Settings. For OpenCode Go you can also paste a Go API key in Settings.
+
+Design notes: [docs/DESIGN.md](docs/DESIGN.md). Project state: [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Why
 
