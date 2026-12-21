@@ -14,7 +14,7 @@ State as of 2026-12-21, version 0.1.0 (unreleased). Milestones M1–M4 from [DES
 ## Measured (2026-12-21, macOS 27.2.1, M-series)
 
 - Bundle: 3.4 MB (`du -sh build/Pacer.app`), budget 10 MB.
-- Idle after 70 s: CPU 0.0%, physical footprint 15 MB, RSS 79 MB. RSS is over the 40 MB budget; an empty AppKit app with one status item measures about 59 MB RSS / 10 MB footprint on this system, so RSS is dominated by shared system framework pages. Footprint (Activity Monitor's Memory column) is the meaningful number. Open decision below.
+- Idle: CPU 0.0%, physical footprint 14–15 MB against the 40 MB budget (the budget is measured by footprint, Activity Monitor's Memory column, `footprint <pid>`). For context only: RSS is 70–79 MB, dominated by shared system framework pages (an empty AppKit app with one status item shows about 59 MB RSS / 10 MB footprint here).
 - Status item width: Full mode with four providers 198.5 pt, Compact 49.5 pt (each includes the 16 pt the system adds).
 
 ## Decisions taken during implementation
@@ -28,15 +28,15 @@ State as of 2026-12-21, version 0.1.0 (unreleased). Milestones M1–M4 from [DES
 - **The CLI never reads Pacer's own Keychain item** (it would prompt, since the item's ACL trusts only Pacer.app); `--refresh` falls back to OpenCode's own credentials.
 - Bundle id `com.wooyeong.pacer`; app executable `PacerApp` (so it can't collide with `pacer` on a case-insensitive disk).
 - Sparkle 2.11.0, feed `https://github.com/w00ing/pacer/releases/latest/download/appcast.xml`, public key in `Resources/Info.plist`, private key in the login Keychain (account `com.wooyeong.pacer`).
+- **Decided by the user (2026-12-21):** the memory budget is measured by physical footprint, not RSS; the `%` sign stays in the menu bar; a jump across several thresholds posts one alert for the highest threshold; a provider stopped by an error that needs the user resumes only on manual Refresh, a credential change, or toggling the provider (not on other settings changes).
 - Debug launch options (`--snapshot-dir`, `--open-popover`, `--open-settings`) exist only in `scripts/build.sh --debug` builds. The `debugDisableClaudeKeychain` default / `PACER_DISABLE_CLAUDE_KEYCHAIN=1` env var still exist as a developer safety switch; they are unset on this machine and not set by any shipped code.
 
 ## Next steps
 
-1. Decide the memory budget metric (RSS vs footprint) and update DESIGN.md.
-2. First release: store a notarytool profile named `pacer` (or pass `NOTARY_PROFILE=...`), then `scripts/release.sh`. The first appcast signing shows a one-time Keychain prompt for the Sparkle key. Then run the printed `gh release create` command. See [RELEASING.md](RELEASING.md).
-3. Back up the Sparkle private key (`generate_keys --account com.wooyeong.pacer -x <file>`, keep it out of the repo).
-4. Optional: drop the `%` sign in the menu bar to save about 48 pt in Full mode; statusLine push source for Claude (DESIGN.md "to verify").
-5. Not exercised at runtime yet: popover scrolling with many windows, CLI-symlink replace confirmation, Settings refresh on reactivation, Sparkle update flow against a real appcast, OpenCode Go API key save/remove in the Keychain.
+1. First release (not yet approved; no tags, releases or appcast exist): store a notarytool profile named `pacer` (or pass `NOTARY_PROFILE=...`), then `scripts/release.sh`. The first appcast signing shows a one-time Keychain prompt for the Sparkle key. Then run the printed `gh release create` command. See [RELEASING.md](RELEASING.md).
+2. Back up the Sparkle private key (`generate_keys --account com.wooyeong.pacer -x <file>`, keep it out of the repo).
+3. Optional: statusLine push source for Claude (DESIGN.md "to verify").
+4. Not exercised at runtime yet: popover scrolling with many windows, CLI-symlink replace confirmation, Settings refresh on reactivation, Sparkle update flow against a real appcast, OpenCode Go API key save/remove in the Keychain.
 
 ## How to verify
 

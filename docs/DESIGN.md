@@ -13,7 +13,7 @@ A lightweight macOS menu bar app that replaces CodexBar. It shows usage limits f
 
 **Budget**
 - App bundle under 10 MB (CodexBar 0.85.0 is 207 MB)
-- Resident memory under 40 MB, idle CPU near 0%
+- Physical memory footprint (the Memory column in Activity Monitor; `footprint <pid>`) under 40 MB, idle CPU near 0%. RSS is not a budget: it counts shared system framework pages (an empty AppKit app with one status item already shows about 59 MB RSS), so it is reported only as context.
 - One external dependency: Sparkle
 
 **Non-goals (what we drop from CodexBar)**
@@ -85,7 +85,7 @@ Each window has `used` (0–1), `resetsAt`, and `duration` (5h, 7d, month).
 - Logos are small monochrome template images (about 14 pt) bundled as vector PDFs (`Resources/ProviderLogos`), so they follow the menu bar colour: Claude and OpenAI and Google Gemini marks from Simple Icons (CC0), the OpenCode mark from the opencode repository (MIT). The same logos appear in the popover card headers. Logos belong to their owners and identify the service only.
 - Each number is 100 − used of the provider's most constrained window: the minimum remaining across its 5-hour, weekly and monthly windows. Model-specific windows are ignored for this number.
 - `–` replaces the number when the provider is stale, errored or not configured.
-- Monochrome text that follows the system menu bar colour. A provider's percent text turns orange only when its remaining percent drops under the warning threshold (default 20% left = 80% used), red under the critical threshold (default 5% left). The logo always stays monochrome.
+- Monochrome text that follows the system menu bar colour. A provider's percent text turns orange only when its remaining percent drops under the warning threshold (default 20% left = 80% used), red under the critical threshold (default 5% left). The logo always stays monochrome. The `%` sign stays in both modes.
 - Order and visibility are configurable in settings.
 - Two display modes (Settings → Menu bar), switched instantly:
   - **Full** (default): logo + remaining percent for every enabled provider.
@@ -105,11 +105,14 @@ Each window has `used` (0–1), `resetsAt`, and `duration` (5h, 7d, month).
 - macOS notification (UserNotifications) the first time a window crosses a threshold (default 80% and 95%)
 - Optional: pace warning ("you will run out before reset at this rate"), reset notification
 - At most once per window per reset cycle, keyed by `(provider, windowID, resetsAt, threshold)`.
+- When one update crosses several thresholds at once (for example 70% → 97%), a single alert is posted for the highest threshold crossed and every crossed key is marked as fired.
+- A key is marked only after the notification was accepted by the system, so alerts held back while permission is pending are delivered later in the same cycle (and dropped if the window has reset meanwhile).
 
 ## Refresh policy
 - Default interval: 2 minutes for HTTP providers, 5 minutes for agy. Opening the popover refreshes immediately if the last refresh is older than 60 s.
 - Pause while asleep, refresh on wake (NSWorkspace notifications). Double the interval in Low Power Mode.
-- Exponential backoff on failure (max 30 min); `Retry-After` wins on 429.
+- Exponential backoff on failure (max 30 min). On 429, `Retry-After` replaces the backoff (Gemini's 5-minute minimum still applies).
+- Errors that need the user (Keychain read denied, rejected API key, no subscription) stop that provider's automatic refresh. It resumes only on a manual Refresh, a credential change (e.g. saving a new OpenCode Go key), or turning the provider off and on in settings. Other settings changes, such as the refresh interval, do not resume it.
 - Providers run independently and in parallel. One slow or failing provider never blocks the others.
 
 ## Layout
