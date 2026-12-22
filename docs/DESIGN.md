@@ -157,8 +157,8 @@ protocol UsageProvider { var id: ProviderID { get }; func fetch() async throws -
 - Exit codes: 0 ok, 1 error, 2 a threshold is exceeded (handy for scripts and statuslines).
 
 ## Build and release
-- Swift 6, macOS 15+, arm64 only (halves the bundle). Xcode 27.3.
-- Everything builds with SwiftPM (no Xcode project). `scripts/build.sh` builds the `PacerApp` and `pacer` products and assembles and signs `build/Pacer.app` by hand (Info.plist, `iconutil` icon, embedded Sparkle.framework thinned to arm64). XcodeGen was dropped because `xcodebuild` needs an admin-only first-launch step and the hand-assembled bundle is simpler.
+- Swift 6, macOS 15+, arm64 only (halves the bundle).
+- Everything builds with SwiftPM (no Xcode project). `scripts/build.sh` builds the `PacerApp` and `pacer` products and assembles and signs `build/Pacer.app` directly (Info.plist, `iconutil` icon, embedded Sparkle.framework thinned to arm64).
 - Developer ID Application signing, `notarytool` notarization and stapling via local scripts (`scripts/release.sh`, `scripts/notarize.sh`, `scripts/appcast.sh`; see `docs/RELEASING.md`).
 - Sparkle: EdDSA key (private key in the login Keychain, account `com.wooyeong.pacer`), appcast.xml and zip published on GitHub Releases; feed URL `https://github.com/w00ing/pacer/releases/latest/download/appcast.xml` (a release asset).
 - License: MIT. We do not copy code from CodexBar (MIT); we only use its documentation of the endpoints as a reference.

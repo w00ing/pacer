@@ -4,6 +4,19 @@ A lightweight macOS menu bar app that shows your AI coding plan limits at a glan
 
 The menu bar shows each provider's logo and the percent you have left on its tightest limit. Click it for the details: for each 5-hour, weekly and monthly window, how much you have used, when it resets, and whether you are on pace to run out before then.
 
+| Menu bar · Full | Menu bar · Compact |
+| :--- | :--- |
+| <img src="docs/assets/menubar-full.png" height="39" alt="Pacer menu bar in Full mode showing every enabled provider's logo and percent remaining"> | <img src="docs/assets/menubar-compact.png" height="39" alt="Pacer menu bar in Compact mode showing only the provider closest to its limit"> |
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/popover-light.png">
+  <img src="docs/assets/popover.png" alt="Pacer popover showing percent used, pace ticks, reset countdowns, and exhaustion estimates" width="336">
+</picture>
+
+- **Menu bar** — each provider's logo and **percent remaining** on its tightest limit: every enabled provider in **Full** mode, or the tightest one only in **Compact** mode.
+- **Popover** — each 5-hour, weekly and monthly window with **percent used**, a pace tick, reset countdown and projected exhaustion time ("runs out at 17:40 at this rate").
+- **Read-only** — reuses the logins Claude Code, Codex, the Antigravity CLI (`agy`) and OpenCode already store, and never refreshes or rewrites their tokens.
+
 ## Install
 
 Requires macOS 15 or later on Apple Silicon.
@@ -14,7 +27,7 @@ Requires macOS 15 or later on Apple Silicon.
 
 Pacer uses the CLIs you are already signed in to: Claude Code, Codex, the Antigravity CLI (`agy`) and OpenCode. Providers you don't use show `–` and can be hidden in Settings. For OpenCode Go you can also paste a Go API key in Settings.
 
-Design notes: [docs/DESIGN.md](docs/DESIGN.md). Project state: [docs/HANDOFF.md](docs/HANDOFF.md).
+Design notes: [docs/DESIGN.md](docs/DESIGN.md). Releasing: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Why
 
@@ -22,7 +35,8 @@ Existing tools cover dozens of providers and grow heavy doing it (browser cookie
 
 ## Features
 
-- Percent remaining per provider in the menu bar, coloured only when you are running low
+- Percent remaining per provider in the menu bar, colored only when you are running low
+- Full and Compact menu bar modes: every enabled provider, or just the tightest one
 - Popover with every window: usage bar, pace tick, reset countdown and "runs out at 17:40 at this rate"
 - Threshold notifications (80% and 95% by default), optional pace and reset notifications
 - `pacer status [--json] [--refresh]` CLI with script-friendly exit codes
@@ -39,7 +53,7 @@ Existing tools cover dozens of providers and grow heavy doing it (browser cookie
 
 ## Building
 
-Requires macOS 15+, Apple silicon and Xcode 27 command line tools.
+Requires macOS 15+, Apple Silicon and Swift 6 (Xcode Command Line Tools).
 
 ```sh
 swift test            # core and CLI tests

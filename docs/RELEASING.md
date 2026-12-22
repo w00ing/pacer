@@ -5,19 +5,20 @@ only a maintainer runs the final GitHub command.
 
 ## Prerequisites
 
-- Apple silicon, macOS 15+, full Xcode selected with `xcode-select`, Swift 6,
-  XcodeGen, and GitHub CLI (`brew install xcodegen gh`). Sign in with `gh auth login`
-  using an account with release access to `w00ing/pacer`.
-- Install the **Developer ID Application** certificate and its private key for team
-  `4Q3P74F236`. Check with `security find-identity -v -p codesigning`.
+- Apple Silicon, macOS 15+, Swift 6 (Xcode Command Line Tools), and GitHub CLI
+  (`brew install gh`). Sign in with `gh auth login` using an account with release
+  access to `w00ing/pacer`.
+- Install your **Developer ID Application** certificate and its private key.
+  Check with `security find-identity -v -p codesigning`.
 - Save a notary profile once. Enter the Apple ID and app-specific password at
   the prompts, not in shell history:
 
   ```sh
-  xcrun notarytool store-credentials pacer --team-id 4Q3P74F236
+  xcrun notarytool store-credentials pacer --team-id <your-team-id>
   ```
 
-  Set `NOTARY_PROFILE` to use another saved profile.
+  Set `NOTARY_PROFILE=<your-notary-profile>` to use another saved profile
+  (defaults to `pacer`).
 - Sparkle 2.11.0: set `SPARKLE_BIN` to the absolute path of its `bin` directory,
   or let `scripts/appcast.sh` download and cache it under `build/sparkle-tools`.
   The login Keychain should contain the **existing** Sparkle private key under
